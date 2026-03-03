@@ -1,8 +1,10 @@
 # Authors: The scikit-learn developers
 # SPDX-License-Identifier: BSD-3-Clause
 
+import copy
 import warnings
 from contextlib import contextmanager
+from datetime import datetime
 
 from sklearn.callback._base import AutoPropagatedCallback
 
@@ -150,8 +152,10 @@ class CallbackContext:
 
         # We don't store the estimator in the context to avoid circular references
         # because the estimator already holds a reference to the context.
+        new_ctx.init_time = datetime.now()
         new_ctx._callbacks = getattr(estimator, "_skl_callbacks", [])
         new_ctx.estimator_name = estimator.__class__.__name__
+        new_ctx.estimator_id = id(estimator)
         new_ctx.task_name = task_name
         new_ctx.task_id = task_id
         new_ctx.max_subtasks = max_subtasks
@@ -197,8 +201,10 @@ class CallbackContext:
         """
         new_ctx = cls.__new__(cls)
 
+        new_ctx.init_time = datetime.now()
         new_ctx._callbacks = parent_context._callbacks
         new_ctx.estimator_name = parent_context.estimator_name
+        new_ctx.estimator_id = parent_context.estimator_id
         new_ctx._estimator_depth = parent_context._estimator_depth
         new_ctx.task_name = task_name
         new_ctx.task_id = task_id
@@ -332,6 +338,19 @@ class CallbackContext:
             Whether or not to stop the current level of iterations at this end of this
             task.
         """
+
+        required_info = set()
+        for callback in self._callbacks:
+            if hasattr(callback, "requires_fit_info"):
+                required_info = required_info.union(callback.requires_fit_info)
+
+        if (
+            "reconstruction_attributes" in required_info
+            and "reconstruction_attributes" in kwargs
+        ):
+            kwargs["evaluable_estimator"] = _from_reconstruction_attributes(
+                estimator, kwargs["reconstruction_attributes"]()
+            )
         return any(
             callback.on_fit_task_end(estimator, self, **kwargs)
             for callback in self._callbacks
@@ -417,6 +436,29 @@ class CallbackContext:
         )
 
         return self
+
+
+def _from_reconstruction_attributes(estimator, reconstruction_attributes):
+    """Return a copy of the estimator as if it was fitted.
+
+    Parameters
+    ----------
+    estimator : estimator instance
+        The estimator from which to make a ready-to-be-evaluated copy.
+
+    reconstruction_attributes : dict
+        A dictionary containing the necessary fitted attributes to create a working
+        fitted estimator from this instance.
+
+    Returns
+    -------
+    fitted_estimator : estimator instance
+        The fitted copy of this estimator.
+    """
+    new_estimator = copy.copy(estimator)  # TODO(callbacks) copy / deepcopy / clone ?
+    for key, val in reconstruction_attributes.items():
+        setattr(new_estimator, key, val)
+    return new_estimator
 
 
 def get_context_path(context):
